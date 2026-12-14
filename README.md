@@ -4,60 +4,42 @@ An unofficial CPU performance patch for **Nuclear Throne**. It reduces the work 
 
 ## Install on Windows or Steam Proton
 
-Use the **64-bit Windows game** with `nuclearthrone.exe`. You need only one DLL. Both builds are for testing.
+**trik mode** is an opt-in mod for the 64-bit Windows build of Nuclear Throne Together. Installing the files leaves the optimizations off. Load the mod each time you want to use them.
 
-**[Download the standard version.dll](downloads/standard/version.dll?raw=true)** · [Experimental mouse fix](#quick-mouse-clicks) · [Native Linux](#install-on-native-linux)
-
-1. Close Nuclear Throne.
-2. In your Steam Library, right-click **Nuclear Throne**.
-3. Select **Manage → Browse local files**.
-4. Find `nuclearthrone.exe` in the game folder.
-5. If the folder contains `version.dll`, move that file to a backup folder.
-6. Put the downloaded `version.dll` next to `nuclearthrone.exe`.
+1. Close the game. In Steam, select **Manage → Browse local files**.
+2. Back up any existing local `version.dll` outside the game folder. Leave Windows system files alone.
+3. Put [version.dll](downloads/standard/version.dll?raw=true) next to `nuclearthrone.exe` and [trik mode.mod.gml](downloads/standard/mods/trik%20mode.mod.gml?raw=true) in `mods`. If upgrading from the two-DLL release, remove the old `trik.dll` from the game folder.
 
 ```text
 Nuclear Throne/
 ├── nuclearthrone.exe
 ├── data.win
-└── version.dll          ← Put the patch here
+├── version.dll
+└── mods/
+    └── trik mode.mod.gml
 ```
 
-> [!IMPORTANT]
-> Use only the game folder. Leave Windows system files alone.
-> If another mod uses `version.dll`, keep its backup. These two DLLs cannot occupy the same location.
+The single DLL includes the NTT bridge and the optimizations. At startup it forwards Windows version requests and registers the bridge. Only loading trik mode activates the performance changes. The executable and data file stay unchanged on disk.
 
-**On Windows**, start the game from Steam.
-
-**On Proton**, open **Properties → General → Launch Options**. Save your current options. Enter this line.
+**Windows** users can launch normally. **Proton** users should save their current Steam launch options and add the following override for the bridge.
 
 ```text
 WINEDLLOVERRIDES="version=n,b" %command%
 ```
 
-Start the game from Steam. Keep this line in place while you use the patch.
+### Turn trik mode on or off
 
-### Check the installation
+At character select, enter `/loadmod trik mode.mod.gml` in chat. Look for **trik mode enabled**. Use `/unloadmod trik mode.mod.gml` to turn it off. Restarting the game also clears activation. Keep the mod out of startup scripts for manual loading.
 
-Start a solo run. Move near a wall, enter another room, and restart the run.
-
-The patch has no menu. To confirm that it loaded, use the [startup log check](docs/testing.md#check-the-startup-log).
+For an unpatched session, simply launch without loading the mod. See the [log check](docs/testing.md#check-the-startup-log) for optional diagnostics.
 
 ### Remove the patch
 
-1. Close the game.
-2. Delete the patch DLL from the game folder.
-3. If you made a backup, restore the original `version.dll`.
-4. On Proton, restore your previous Steam launch options.
-
-The patch changes the running game in memory. It leaves `nuclearthrone.exe` and `data.win` unchanged on disk.
+Close the game, remove the two installed files and restore any previous DLL and Steam launch options. Restoring the original always-on patch will re-enable automatic activation.
 
 ## Quick mouse clicks
 
-**[Download version.dll with the experimental mouse fix](downloads/mouse-test/version.dll?raw=true)**
-
-This build includes the standard performance changes. Use it if the game misses quick clicks at low frame rates.
-
-Follow the [same installation steps](#install-on-windows-or-steam-proton). If you already use the standard patch, replace its DLL. Keep your original backup.
+[Download the experimental version.dll](downloads/mouse-test/version.dll?raw=true) to test the short-click fix. Replace only `version.dll` in the standard installation and load the same mod.
 
 ```text
 Game update          Press   Release          Next game update

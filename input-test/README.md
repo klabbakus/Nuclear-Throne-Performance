@@ -3,7 +3,7 @@
 [Download the mouse test DLL](../downloads/mouse-test/version.dll?raw=true) · [Install or remove the patch](../README.md#install-on-windows-or-steam-proton)
 
 The mouse test DLL includes the performance patch.
-Use only one DLL at a time. The standard build keeps the original mouse behavior.
+Replace only `version.dll`. Keep the same GML mod. The standard build keeps the original mouse behavior.
 
 ## What changes
 

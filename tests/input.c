@@ -12,7 +12,7 @@ enum { WEP_AUTO = 0xe2df00, WEP_TYPE = 0xe52b60, WEP_COST = 0xe30b00,
 static int protect_text(void *site, size_t bytes, DWORD mode, DWORD *old) {
     size_t off = (unsigned char *)site - image;
     assert((off == 0x178faad && bytes == 8) ||
-           (bytes == 16 && (off == WEP_AUTO || off == WEP_TYPE || off == WEP_COST ||
+           (bytes == 12 && (off == WEP_AUTO || off == WEP_TYPE || off == WEP_COST ||
                             off == WEP_RADS || off == FIRE)));
     assert((off % 4096) + bytes <= 4096);
     int write = mode == PAGE_EXECUTE_READWRITE;
@@ -23,6 +23,7 @@ static int protect_text(void *site, size_t bytes, DWORD mode, DWORD *old) {
 #define VirtualProtect protect_text
 #define FlushInstructionCache(process, site, size) TRUE
 #include "../nt_fastcol.c"
+#include "win_image.h"
 
 typedef void (__attribute__((ms_abi)) *Button)(int, int, int);
 typedef void (__attribute__((ms_abi)) *Snapshot)(void);
@@ -34,24 +35,7 @@ static short __attribute__((ms_abi)) no_modifiers(int key) { (void)key; return 0
 static int __attribute__((ms_abi)) cursor(POINT *p) { *p = (POINT){10, 10}; return 1; }
 
 static void load_game(const char *file, PEImage *img) {
-    FILE *f = fopen(file, "rb");
-    assert(f);
-    unsigned char head[4096];
-    assert(fread(head, 1, sizeof head, f) == sizeof head);
-    const IMAGE_DOS_HEADER *dos = (const void *)head;
-    const IMAGE_NT_HEADERS64 *nt = (const void *)(head + dos->e_lfanew);
-    size_t size = nt->OptionalHeader.SizeOfImage;
-    image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    assert(image != MAP_FAILED);
-    memcpy(image, head, sizeof head);
-    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
-    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
-        assert((size_t)sec[i].VirtualAddress + sec[i].SizeOfRawData <= size);
-        assert(!fseek(f, sec[i].PointerToRawData, SEEK_SET));
-        assert(fread(image + sec[i].VirtualAddress, 1, sec[i].SizeOfRawData, f) == sec[i].SizeOfRawData);
-    }
-    fclose(f);
-    assert(pe_parse_main_module(img));
+    read_image(file, img, 0);
     *(void **)(image + 0x1caa818) = no_modifiers;
     *(void **)(image + 0x1caa948) = cursor;
     image[0x22f0ba0] = 0; /* normal input, no state restore */

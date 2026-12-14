@@ -10,13 +10,13 @@ Run the commands from the repository root.
 
 | Command | Output |
 |---|---|
-| `make version.dll` | Standard Windows and Proton DLL |
+| `make version.dll` | Single DLL with the NTT bridge and opt-in optimizations |
 | `make input-dll` | Experimental DLL in `input-test/` |
 | `make nt_fastcol.so` | Native Linux patch |
-| `make -j3 all` | Standard DLL, Linux patch, profiler, and diagnostic build |
-| `make package-windows` | Both DLLs and new checksums in `downloads/` |
+| `make -j3 all` | Windows DLL, Linux patch, profiler, and diagnostic build |
+| `make package-windows` | Install and test ZIPs, standard and mouse-test builds, GML mod and checksums |
 
-The package command replaces the two files in `downloads/`.
+The package command updates `downloads/` and writes `trik-mode.zip` and `nt-perf-windows-test.zip`. Each ZIP has one DLL. The test ZIP adds the verification script and checklist.
 Use it only when you prepare a new package.
 
 ### Check the downloads
@@ -62,16 +62,22 @@ work/
 
 | Command | Game required | What it checks |
 |---|---|---|
+| `make test-trik` | Windows | Mod gating, rollback, repeated activation with different instances and runner code restoration |
 | `make test-input` | Windows | Mouse clicks, key presses, and the action buffer |
 | `make test-bbox` | Native Linux | 12,000 comparisons of sprite bounds |
 | `make bench-combat` | Native Linux | Contact events, movement, timers, and bloom |
 
-These three commands check the executable hash first.
+These four commands check the executable hash first.
 If the hash differs, stop. The test addresses apply to one game build.
 
-The input test also requires Wine headers and MinGW-w64.
-It runs selected Windows routines in a private copy on Linux.
-It cannot confirm that Windows loads the DLL during play.
+The input and trik mode tests also require Wine headers and MinGW-w64.
+They use private executable copies on Linux. The trik mode test simulates Windows API calls, the NTT registry and collision rebuild call. Live Windows or Proton testing is still needed.
+
+### How activation works
+
+The bridge and patch are linked into one `version.dll`. The bridge recognizes the supported NTT build by the compiled `ref_mod_script_exists` signature. It forwards calls to the original script. Only the two marker queries for `trik mode` can request a change. The bridge returns 2 on success, so the mod can distinguish a normal Boolean answer from an installed bridge.
+
+On activation the DLL indexes the room's existing object lists and asks the runner to rebuild its spatial trees. Cleanup restores the original code and handler slots, restores the native roots and rebuilds those trees again. The DLL stays loaded and clears its per-session caches so the mod can be loaded again. Windows keeps the original startup hash size and uses runner-owned iterator buffers so an open iterator can safely outlive the mod. The Linux preload path retains its startup optimizations.
 
 ## Profile the Loop 30 desert
 
@@ -117,7 +123,7 @@ Verify → Original → Patched → Patched → Original
 
 | Area | Files |
 |---|---|
-| Startup and patch selection | [nt_fastcol.c](../nt_fastcol.c), [version_proxy.c](../version_proxy.c) |
+| Startup and patch selection | [nt_fastcol.c](../nt_fastcol.c), [trik_bridge.h](../trik_bridge.h), [trik_mode.h](../trik_mode.h) |
 | Game function lookup | [Windows](../nt_resolver_win.h), [Linux](../nt_resolver.h) |
 | Collision checks | [nt_pairs.h](../nt_pairs.h), [nt_dense.h](../nt_dense.h), [nt_bbox.h](../nt_bbox.h) |
 | Game updates | [nt_step.h](../nt_step.h), [nt_alarm.h](../nt_alarm.h), [nt_bloom.h](../nt_bloom.h) |

@@ -19,8 +19,11 @@ Close the game. If you need an old `nt_fastcol.log`, move it to a backup folder 
    nuclearthrone.exe
    ```
 
-6. Close the game after the main menu appears.
-7. Close the command window.
+6. Leave the mod unloaded first. Check that the game creates no new patch log.
+7. Enter `/loadmod trik mode.mod.gml` in chat and check for `trik mode enabled`.
+8. Test a run, return to character select and enter `/unloadmod trik mode.mod.gml`.
+9. Load the mod again, confirm activation, and unload it once more.
+10. Close the game and the command window.
 
 ### Steam Proton
 
@@ -32,7 +35,7 @@ Close the game. If you need an old `nt_fastcol.log`, move it to a backup folder 
    ```
 
 3. Start the game from Steam.
-4. Close the game after the main menu appears.
+4. Follow steps 6–9 above, then close the game.
 5. Restore the launch options you used before this check.
 
 ### Read the result
@@ -42,13 +45,14 @@ Open `nt_fastcol.log` in the game folder. Check the date of the file.
 | Log entry | Meaning |
 |---|---|
 | `Portable Active` | The patch started. |
+| `trik mode disabled` | Cleanup restored the original runner code. |
 | `FastGrid=1` | The grid search is active. |
 | `FastBBox=1` | The shortcut for sprite bounds is active. |
 | `NoRebuild=0` | The game keeps its usual rebuild behavior. This is the default. |
 | `MouseTaps=1` | The optional mouse fix is active. Only the mouse build prints this setting. |
 | `MouseTaps=0` | The mouse build could not apply the fix. The game keeps its usual input behavior. |
 
-If there is no new log, check the DLL name and location.
+If no log appears after loading the mod, check `version.dll` and the mod path.
 Check that the game can write to its folder. Steam can also restart the game without the temporary settings.
 
 ## Check gameplay on Windows
@@ -60,7 +64,7 @@ The extra checks take CPU time. Use normal launches for performance tests.
 2. Put [verify-nt.cmd](../windows/verify-nt.cmd?raw=true) next to the patch DLL.
 3. Keep Steam open.
 4. Double-click `verify-nt.cmd`.
-5. Start a solo run.
+5. Enter `/loadmod trik mode.mod.gml` in chat and start a solo run.
 6. Check movement near walls and projectile reflections.
 7. Enter another room.
 8. Restart the run.

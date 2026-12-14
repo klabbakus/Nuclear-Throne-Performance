@@ -2,7 +2,7 @@ CC ?= gcc
 WINCC ?= x86_64-w64-mingw32-gcc
 CFLAGS ?= -O3 -Wall -Wextra
 COMMON = -fno-strict-aliasing
-HEADERS = nt_combat.h nt_step.h nt_alarm.h nt_bloom.h nt_movement.h nt_variables.h nt_bbox.h nt_pairs.h nt_dense.h nt_spatial.h nt_grid_coords.h nt_grid_stats.h nt_node_order.h
+HEADERS = nt_yyc.h nt_rvalue.h nt_combat.h nt_step.h nt_alarm.h nt_bloom.h nt_movement.h nt_variables.h nt_bbox.h nt_pairs.h nt_dense.h nt_spatial.h nt_grid_coords.h nt_grid_stats.h nt_node_order.h
 
 .PHONY: all test bench
 all: nt_fastcol.so version.dll nt_prof.so nt_fastcol_stats.so
@@ -19,25 +19,31 @@ nt_fastcol.so: nt_fastcol.c nt_resolver.h $(HEADERS)
 	$(CC) $(CFLAGS) $(COMMON) -fPIC -shared -o $@.tmp nt_fastcol.c -lm -ldl
 	mv -f $@.tmp $@
 
-version.dll: nt_fastcol.c nt_resolver_win.h version_proxy.c version.def $(HEADERS)
-	$(WINCC) $(CFLAGS) $(COMMON) -static-libgcc -shared -Wl,--no-insert-timestamp -o $@.tmp nt_fastcol.c version_proxy.c version.def -lm
+WIN_SOURCES = nt_fastcol.c version_proxy.c version.def
+WIN_HEADERS = nt_resolver_win.h nt_pe.h trik_bridge.h trik_patches.h trik_mode.h $(HEADERS)
+WIN_SHARED = $(WINCC) $(CFLAGS) $(COMMON) -static-libgcc -shared -Wl,--no-insert-timestamp
+
+# Both builds contain the NTT bridge. Only the GML mod enables the patch.
+version.dll: $(WIN_SOURCES) $(WIN_HEADERS)
+	$(WIN_SHARED) -o $@.tmp $(WIN_SOURCES) -lm
 	mv -f $@.tmp $@
 
-# Separate opt-in Windows build. Never replace the staged performance DLL.
 .PHONY: input-dll test-input
 input-dll: input-test/version.dll
-input-test/version.dll: nt_fastcol.c nt_mouse.h nt_resolver_win.h version_proxy.c version.def $(HEADERS)
+input-test/version.dll: $(WIN_SOURCES) nt_mouse.h $(WIN_HEADERS)
 	mkdir -p $(@D)
-	$(WINCC) $(CFLAGS) $(COMMON) -DNT_MOUSE_TAPS -static-libgcc -shared -Wl,--no-insert-timestamp -o $@.tmp nt_fastcol.c version_proxy.c version.def -lm
+	$(WIN_SHARED) -DNT_MOUSE_TAPS -o $@.tmp $(WIN_SOURCES) -lm
 	mv -f $@.tmp $@
 
 .PHONY: package-windows
-package-windows:
-	$(MAKE) -B version.dll input-dll
-	mkdir -p downloads/standard downloads/mouse-test
+package-windows: version.dll input-dll
+	mkdir -p downloads/standard/mods downloads/mouse-test
 	cp version.dll downloads/standard/
+	cp "trik mode.mod.gml" downloads/standard/mods/
 	cp input-test/version.dll downloads/mouse-test/
-	cd downloads && sha256sum standard/version.dll mouse-test/version.dll > SHA256SUMS
+	cd downloads && sha256sum standard/version.dll "standard/mods/trik mode.mod.gml" mouse-test/version.dll > SHA256SUMS
+	cd downloads/standard && python3 -m zipfile -c ../../trik-mode.zip version.dll mods
+	python3 -m zipfile -c nt-perf-windows-test.zip downloads/standard/version.dll downloads/standard/mods windows/verify-nt.cmd windows/README.txt
 
 WINDOWS_SHA256 = 86b9e4208d472ef8e70113ab88bd9a4b58a0af9666076fac98be842aab3dcf98
 test-input: input-dll
@@ -108,3 +114,13 @@ test-win-logic: version.dll
 	cat "$$tmp/log"; if grep -q 'VERIFY MISMATCH' "$$tmp/log"; then exit 1; fi; \
 	$(WINCC) $(CFLAGS) $(COMMON) -Wno-unused-parameter -UNDEBUG -static-libgcc \
 		tests/regression.c -lm -o "$$tmp/regression.exe"
+
+.PHONY: test-trik
+test-trik: version.dll
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	cp ../nuclear-throne-win/nuclearthrone.exe "$$tmp/game.exe"; \
+	echo "$(WINDOWS_SHA256)  $$tmp/game.exe" | sha256sum --check; \
+	$(CC) $(CFLAGS) $(COMMON) -Wno-unused-parameter -UNDEBUG -D_WIN32 -D_WIN64 \
+		-isystem "$(WINE_HEADERS)" tests/trik.c -lm -o "$$tmp/test"; \
+	"$$tmp/test" "$$tmp/game.exe"; \
+	"$$tmp/test" "$$tmp/game.exe" rollback

@@ -105,6 +105,7 @@ typedef struct NTAddrsWin {
 
     /* CRoom::RemoveMarkedInstances > 250 full-RTree rebuild threshold site */
     uintptr_t rebuild_thresh_imm1;
+    uintptr_t rebuild_all_rtrees;
 
     /* ComputeBBox & UpdateInstanceRTree fast-path helpers */
     uintptr_t g_prof_enabled;
@@ -117,56 +118,7 @@ typedef struct NTAddrsWin {
     uintptr_t g_physics_rtree_skip;
 } NTAddrsWin;
 
-typedef struct PEImage {
-    uintptr_t base;
-    uintptr_t image_end;
-    uintptr_t text_start, text_end;
-    uintptr_t rdata_start, rdata_end;
-    uintptr_t data_start, data_end;
-} PEImage;
-
-static int pe_parse_main_module(PEImage *img) {
-    memset(img, 0, sizeof(*img));
-    HMODULE mod = GetModuleHandleA(NULL);
-    if (!mod) return 0;
-    uintptr_t base = (uintptr_t)mod;
-    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
-    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(base + (uintptr_t)dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
-    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return 0;
-
-    img->base = base;
-    img->image_end = base + (uintptr_t)nt->OptionalHeader.SizeOfImage;
-
-    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
-    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++) {
-        uintptr_t s = base + (uintptr_t)sec[i].VirtualAddress;
-        uintptr_t vsz = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
-        uintptr_t rsz = sec[i].SizeOfRawData;
-        uintptr_t e_virt = s + vsz;
-        uintptr_t e_raw = s + (rsz < vsz ? rsz : vsz);
-        DWORD ch = sec[i].Characteristics;
-
-        if ((ch & IMAGE_SCN_MEM_EXECUTE) && (ch & IMAGE_SCN_MEM_READ)) {
-            if (!img->text_start || (e_raw - s) > (img->text_end - img->text_start)) {
-                img->text_start = s;
-                img->text_end   = e_raw;
-            }
-        } else if ((ch & IMAGE_SCN_MEM_READ) && !(ch & IMAGE_SCN_MEM_WRITE)) {
-            if (!img->rdata_start || (e_raw - s) > (img->rdata_end - img->rdata_start)) {
-                img->rdata_start = s;
-                img->rdata_end   = e_raw;
-            }
-        } else if ((ch & IMAGE_SCN_MEM_READ) && (ch & IMAGE_SCN_MEM_WRITE)) {
-            if (!img->data_start || (e_virt - s) > (img->data_end - img->data_start)) {
-                img->data_start = s;
-                img->data_end   = e_virt;
-            }
-        }
-    }
-    return img->text_start && img->rdata_start && img->data_start;
-}
+#include "nt_pe.h"
 
 static inline int pe_in_text(const PEImage *img, uintptr_t a) {
     return a >= img->text_start && a < img->text_end;
@@ -1206,6 +1158,7 @@ static void nt_resolve_addrs_win(NTAddrsWin *a) {
         uintptr_t lo = eng_lo < img.text_start ? img.text_start : eng_lo;
         uintptr_t hi = eng_hi > img.text_end ? img.text_end : eng_hi;
         uintptr_t found = 0;
+        uintptr_t rebuild = 0;
         int matches = 0;
         for (uintptr_t p = lo; p + 18 <= hi; p++) {
             const uint8_t *b = (const uint8_t *)p;
@@ -1231,6 +1184,12 @@ static void nt_resolve_addrs_win(NTAddrsWin *a) {
                     memcpy(&zdisp, rb + 2, 4);
                     memcpy(&zval, rb + 6, 4);
                     if ((uintptr_t)(r + 10 + zdisp) == a->g_marked_cnt && zval == 0) {
+                        /* xor ecx,ecx; call RebuildAllRTrees(false) */
+                        if (rb[-7] == 0x33 && rb[-6] == 0xc9 && rb[-5] == 0xe8) {
+                            int32_t rel;
+                            memcpy(&rel, rb - 4, 4);
+                            rebuild = r + rel;
+                        }
                         has_zero = 1;
                         break;
                     }
@@ -1241,7 +1200,10 @@ static void nt_resolve_addrs_win(NTAddrsWin *a) {
                 matches++;
             }
         }
-        if (matches == 1) a->rebuild_thresh_imm1 = found;
+        if (matches == 1) {
+            a->rebuild_thresh_imm1 = found;
+            if (pe_in_text(&img, rebuild)) a->rebuild_all_rtrees = rebuild;
+        }
     }
 
     /* ---- 17. ComputeBBox & UpdateInstanceRTree fast-path helpers ---- */
@@ -1442,6 +1404,7 @@ static void nt_dump_addrs_win(const NTAddrsWin *a, FILE *fp) {
     DUMP_W(with_iter_new);
     DUMP_W(with_iter_del);
     DUMP_W(rebuild_thresh_imm1);
+    DUMP_W(rebuild_all_rtrees);
     DUMP_W(g_prof_enabled);
     DUMP_W(g_sprite_count);
     DUMP_W(g_sprite_array);

@@ -108,44 +108,7 @@ static uint8_t event_bullet_skip_mask(void *ev, uint8_t kind) {
     return bit;
 }
 
-/* Resolve YYC {name, function, name_record} entries in writable game data.
- * Restrict these game-specific shortcuts to the inspected compiled branches,
- * including their relative calls and variable references. A changed build,
- * foreign function pointer or ambiguous table leaves the original in place. */
-typedef struct {
-    uintptr_t code, code_end, strings, strings_end, data, data_end;
-} CombatImage;
-
-static int combat_in(uintptr_t p, size_t n, uintptr_t first, uintptr_t end) {
-    return p >= first && p < end && n <= end - p;
-}
-
-static int combat_name(const CombatImage *img, uintptr_t p, const char *name) {
-    size_t n = strlen(name) + 1;
-    return combat_in(p, n, img->strings, img->strings_end) && !memcmp((void *)p, name, n);
-}
-
-static uint32_t combat_fingerprint(uintptr_t address, size_t len) {
-    const uint8_t *fn = (const uint8_t *)address;
-    uint32_t hash = 2166136261u;
-    for (size_t i = 0; i < len; i++) hash = (hash ^ fn[i]) * 16777619u;
-    return hash;
-}
-
-static uintptr_t *combat_entry(const CombatImage *img, const char *name, size_t len, uint32_t fingerprint) {
-    uintptr_t *match = NULL;
-    for (uintptr_t p = img->data; combat_in(p, 24, img->data, img->data_end); p += 8) {
-        uintptr_t *entry = (uintptr_t *)p;
-        if (!combat_in(entry[1], len, img->code, img->code_end) ||
-            (entry[2] & 7) || !combat_in(entry[2], 16, img->data, img->data_end) ||
-            !combat_name(img, entry[0], name) ||
-            !combat_name(img, *(uintptr_t *)entry[2], name)) continue;
-        if (match) return NULL;
-        if (combat_fingerprint(entry[1], len) != fingerprint) return NULL;
-        match = entry + 1;
-    }
-    return match;
-}
+#include "nt_yyc.h"
 
 /* Offsets below end at the next instruction in the fingerprinted prefix.
  * Read the runner's live YYC indices even if initialized after library load. */
@@ -228,6 +191,14 @@ static void combat_enemy_contact(void *self, void *other) {
 }
 
 static void install_step(const CombatImage *img);
+static void set_game_handler(uintptr_t *slot, uintptr_t handler) {
+#ifdef _WIN32
+    trik_patch(slot, &handler, sizeof handler);
+#else
+    *slot = handler;
+#endif
+}
+
 static void install_game_events(int enable_step, int enable_enemy, int enable_bullet) {
     combat_bullet_mask = 0;
     combat_eb4_hit = NULL;
@@ -269,7 +240,7 @@ static void install_game_events(int enable_step, int enable_enemy, int enable_bu
             combat_epsilon = (const double *)eps;
             if (!disable_movement) resolve_movement(&img, *enemy);
             original_enemy_contact = (CombatEvent)*enemy;
-            *enemy = (uintptr_t)combat_enemy_contact;
+            set_game_handler(enemy, (uintptr_t)combat_enemy_contact);
         }
     }
     if (hit) {
@@ -281,7 +252,7 @@ static void install_game_events(int enable_step, int enable_enemy, int enable_bu
             combat_epsilon = (const double *)eps;
             if (bullet && combat_ref(*bullet, hit_call) == *hit) {
                 original_bullet_hit = (CombatEvent)*bullet;
-                *bullet = (uintptr_t)combat_bullet_hit;
+                set_game_handler(bullet, (uintptr_t)combat_bullet_hit);
                 combat_bullet_mask |= BULLET_MASK_EB1;
             }
             if (eb4 && combat_ref(*eb4, eb4_call) == *hit) {

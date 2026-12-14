@@ -39,15 +39,9 @@ static int install_mouse_taps(void) {
     if (!pe_parse_main_module(&img)) return 0;
     uint8_t *site = mouse_tap_site(&img);
     if (!site) return 0;
-    DWORD old;
-    if (!VirtualProtect(site, MOUSE_CLEAR_SIZE, PAGE_EXECUTE_READWRITE, &old)) return 0;
-    memset(site, 0x90, MOUSE_CLEAR_SIZE);
-    BOOL flushed = FlushInstructionCache(GetCurrentProcess(), site, MOUSE_CLEAR_SIZE);
-    DWORD ignored;
-    BOOL restored = VirtualProtect(site, MOUSE_CLEAR_SIZE, old, &ignored);
-    if (!flushed || !restored)
-        nt_log(NT_LOG_TAG " MouseTaps cache flush=%d protection restore=%d\n", flushed, restored);
-    return 1;
+    uint8_t nop[MOUSE_CLEAR_SIZE];
+    memset(nop, 0x90, sizeof nop);
+    return trik_patch(site, nop, sizeof nop);
 }
 
 #endif

@@ -557,7 +557,15 @@ static void test_dense_changes(void) {
     fastgrid_destroy(g);
 }
 
+#ifdef _WIN32
+static void *test_alloc(size_t bytes, const char *file, int line, uint8_t zero) { return calloc(1, bytes); }
+static void test_free(void *p, int unused) { free(p); }
+#endif
 static void test_singleton_with(void) {
+#ifdef _WIN32
+    ADDR_YYALLOC = (uintptr_t)test_alloc;
+    ADDR_YYFREE = (uintptr_t)test_free;
+#endif
     void *self = room, *other = obj[1];
     RValue target = {.kind = 15, .i64 = INT64_C(0x100000000000001)};
     SWithIterator first, nested;
@@ -567,9 +575,14 @@ static void test_singleton_with(void) {
     uint32_t saved = *flags;
     *flags = 4;
     assert(hook_with_iter_new(&first, &self, &other, &target) == 1);
-    assert(self == inst[0] && other == room && first.buf == &g_single_null_sentinel);
+    assert(self == inst[0] && other == room && first.buf && !first.buf[0]);
     assert(hook_with_iter_new(&nested, &self, &other, &target) == 1);
-    assert(self == inst[0] && other == inst[0] && nested.buf == first.buf);
+    assert(self == inst[0] && other == inst[0] && nested.buf && !nested.buf[0]);
+#ifdef _WIN32
+    assert(nested.buf != first.buf);
+#else
+    assert(first.buf == &g_single_null_sentinel && nested.buf == first.buf);
+#endif
     v->items[0] = NULL;
     assert(!iter_next(&nested, &self));
     hook_with_iter_del(&nested, &self, &other);

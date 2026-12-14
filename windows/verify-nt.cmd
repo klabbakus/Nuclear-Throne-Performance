@@ -3,6 +3,7 @@ setlocal
 pushd "%~dp0" || exit /b 1
 if not exist nuclearthrone.exe goto missing
 if not exist version.dll goto missing
+if not exist "mods\trik mode.mod.gml" goto missing
 if exist nt_fastcol.log (
     ren nt_fastcol.log "nt_fastcol-previous-%RANDOM%-%RANDOM%.log"
     if errorlevel 1 goto locked
@@ -11,6 +12,7 @@ set "NT_FASTCOL_LOG=1"
 set "NT_FASTCOL_DUMP_ADDRS=1"
 set "NT_FASTCOL_VERIFY=1"
 set "NT_FASTCOL_NO_REBUILD=0"
+echo Enter /loadmod trik mode.mod.gml in chat at character select.
 echo Close the game normally to see the verification summary.
 start "" /wait ".\nuclearthrone.exe"
 set "game_exit=%ERRORLEVEL%"
@@ -31,13 +33,13 @@ pause
 exit /b 0
 
 :missing
-echo Place verify-nt.cmd and version.dll beside nuclearthrone.exe.
+echo Place verify-nt.cmd beside nuclearthrone.exe with version.dll and mods\trik mode.mod.gml.
 goto fail
 :locked
 echo Cannot archive the previous log. Close the game and check write access.
 goto fail
 :nolog
-echo No complete startup log. Check DLL loading, write access and Steam launch behavior.
+echo No activation log. Check the /loadmod command, version.dll and write access.
 goto fail
 :crashed
 echo Game exited with code %game_exit%. Save nt_fastcol.log for investigation.

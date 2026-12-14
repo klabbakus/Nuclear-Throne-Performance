@@ -4,8 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Defined in nt_fastcol.c */
-extern void nt_fastcol_win_init(void);
+#include "trik_bridge.h"
 
 /* ============================================================================
  * Transparent Windows System32\version.dll Proxy
@@ -170,7 +169,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     (void)lpvReserved;
     if (fdwReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinstDLL);
-        nt_fastcol_win_init();
+        trik_register_bridge();
     }
     return TRUE;
 }

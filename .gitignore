@@ -11,13 +11,14 @@
 __pycache__/
 *.pyc
 
-# Build products. Publish only the two packaged DLLs.
+# Build products. Publish only the standard and mouse-test DLLs.
 *.so
 *.tmp
 *.zip
 *.dll
 !/downloads/standard/version.dll
 !/downloads/mouse-test/version.dll
+!/windows/README.txt
 *.bundle
 
 # Local handoff notes, historical reports and development fixtures

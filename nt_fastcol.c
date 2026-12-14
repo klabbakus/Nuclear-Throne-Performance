@@ -14,6 +14,7 @@
 #include <string.h>
 #ifdef _WIN32
 #include "nt_resolver_win.h"
+#include "trik_patches.h"
 #else
 #include "nt_resolver.h"
 #endif
@@ -26,7 +27,7 @@
  *   - Fix C:   O(1) CObjectGM::AddInstance / RemoveInstance + ObjVec
  *   - Fix A+B: 32x32 FastGrid + 32B GridHot + collision matrix + same-team/EB2 skip
  *              + NoRebuild bypass for full-room RTree destruction on >=250 kills
- *   - Fix D:   Resize g_InstanceHash 512 -> 131,072 buckets before static ctors
+ *   - Fix D:   Linux preload resizes g_InstanceHash before static ctors
  *   - Fix E:   O(1) exact instance_number(obj_id) with self-verified marked count
  *   - Fix F:   Single-pass contiguous `with (obj)` + pooled buffers + zero-malloc
  *              `with (inst_id)`
@@ -167,7 +168,6 @@ typedef void *(*FindEventFn)(void *obj, int ev_type, int ev_num);
 #ifdef _WIN32
 typedef void *(*YYAllocFn)(size_t size, const char *file, int line, uint8_t zero);
 typedef void *(*YYReallocFn)(void *ptr, size_t size, const char *file, int line, uint8_t unk);
-static YYFreeFn orig_yyfree = NULL;
 #else
 typedef void *(*YYAllocFn)(size_t size, const char *file, int line, int zero);
 typedef void *(*YYReallocFn)(void *ptr, size_t size, const char *file, int line, int unk);
@@ -179,12 +179,7 @@ static inline void *gm_alloc(size_t sz) {
 }
 static inline void gm_free(void *p) {
     if (!p) return;
-#ifdef _WIN32
-    if (orig_yyfree) orig_yyfree(p, 0);
-    else ((YYFreeFn)(uintptr_t)ADDR_YYFREE)(p, 0);
-#else
     ((YYFreeFn)(uintptr_t)ADDR_YYFREE)(p, 0);
-#endif
 }
 static inline void *gm_realloc(void *p, size_t sz) {
     return ((YYReallocFn)(uintptr_t)ADDR_YYREALLOC)(p, sz, (const char *)(uintptr_t)ADDR_MEM_FILE_STR, 0x62, 0);
@@ -677,16 +672,7 @@ static void hook_cobj_clear_instances(void *obj) {
 #define BBOX_CELL_SHIFT  6    /* 64x64 px cells for static-tile BBoxGridCache */
 #define MAX_INLINE_CELLS 16   /* Covers up to 128x128 sprites (Explosions!) without obj_large fallback */
 
-typedef struct RValue {
-    union {
-        double   val;
-        int32_t  i32;
-        int64_t  i64;
-        void    *ptr;
-    };
-    uint32_t flags; /* +0x08 */
-    uint32_t kind;  /* +0x0c */
-} RValue;
+#include "nt_rvalue.h"
 
 /* GameMaker CInstance::m_yyvarsMap (Robin Hood hash table at inst + 0x48) */
 typedef struct {
@@ -2179,6 +2165,15 @@ static void hook_instance_destroy(void *inst, int exec_ev, int a3) {
 #endif
 
 /* ---- Fix F: Pooled With-Iterator Buffers + Single-Pass Contiguous Scan ---- */
+#ifdef _WIN32
+/* A mod can be unloaded from inside a with-loop. Keep Windows snapshots
+ * runner-owned, including the terminator, so the original destructor can
+ * always release them. Never hot-patch YYFree on the game's worker threads. */
+static inline void **with_pool_acquire(uint32_t need) {
+    return gm_alloc((size_t)need * sizeof(void *));
+}
+static inline int with_pool_release(void **buf) { (void)buf; return 0; }
+#else
 #define WITH_POOL_SLOTS 16
 typedef struct {
     void   **buf;
@@ -2239,20 +2234,6 @@ static inline int with_pool_release(void **buf) {
     return 0;
 }
 
-#ifdef _WIN32
-/* Hook YYFree so ~SWithIterator() early-exit paths cleanly release pooled buffers. */
-static void hook_yyfree(void *ptr, int unk) {
-    if (__builtin_expect(!ptr, 0)) return;
-    if (__builtin_expect(ptr == (void *)&g_single_null_sentinel, 0)) return;
-    uintptr_t a  = (uintptr_t)ptr;
-    uintptr_t lo = __atomic_load_n(&g_with_pool_lo, __ATOMIC_ACQUIRE);
-    uintptr_t hi = __atomic_load_n(&g_with_pool_hi, __ATOMIC_ACQUIRE);
-    if (__builtin_expect(a >= lo && a <= hi, 0)) {
-        if (with_pool_release((void **)ptr)) return;
-    }
-    orig_yyfree(ptr, unk);
-}
-#else
 static void hook_yyfree_1arg(void *ptr) {
     if (__builtin_expect(!ptr, 0)) return;
     if (__builtin_expect(ptr == (void *)&g_single_null_sentinel, 0)) return;
@@ -2323,7 +2304,12 @@ static WithIterNewFn orig_with_iter_new = NULL;
  * lives in out_self, independent of later object list edits or nested withs. */
 static inline int32_t with_single(SWithIterator *iter, void **out_self, void **out_other, void *inst) {
     if (!inst || (cinst_flags(inst) & 0x100007u) != 4u) return 0;
+#ifdef _WIN32
+    iter->buf = with_pool_acquire(1);
+    iter->buf[0] = NULL;
+#else
     iter->buf = (void **)&g_single_null_sentinel;
+#endif
     iter->cur = iter->buf + 1;
     *out_other = iter->orig_self;
     *out_self = inst;
@@ -2414,7 +2400,7 @@ static int32_t hook_with_iter_new(SWithIterator *iter, void **out_self, void **o
         iter->buf        = NULL;
         iter->cur        = NULL;
         if (id > 99999) {
-            /* Single-instance `with (inst_id)` — O(1) lookup + zero malloc! */
+            /* Single-instance `with (inst_id)` — O(1) lookup. */
             return with_single(iter, out_self, out_other, gm_find_instance_by_id(id));
         }
         return hook_with_iter_obj(iter, out_self, out_other, id);
@@ -3614,37 +3600,11 @@ static void *make_trampoline_auto(uintptr_t target_va) {
     return make_trampoline(target_va, steal);
 }
 
-#ifdef _WIN32
-/* YYFree on MSVC x64 starts with `test %rcx, %rcx; je ret` (48 85 c9 0f 84 <rel32> or
- * 48 85 c9 74 <rel8>). Since hook_yyfree already returns on !ptr, we skip that null guard
- * and build the trampoline from the instructions immediately following it. */
-static void *make_trampoline_yyfree(uintptr_t yyfree_va) {
-    if (!yyfree_va) return NULL;
-    const uint8_t *p = (const uint8_t *)yyfree_va;
-    size_t skip = 0;
-    if (p[0] == 0x48 && p[1] == 0x85 && p[2] == 0xc9) {
-        if (p[3] == 0x0f && p[4] == 0x84) skip = 9;
-        else if (p[3] == 0x74)            skip = 5;
-    }
-    if (skip == 0) return make_trampoline_auto(yyfree_va);
-    size_t copy_len = 0;
-    while (skip + copy_len < 12 && copy_len < 24) {
-        X64Insn ins;
-        int l = ntr_decode_x64(yyfree_va + skip + copy_len, &ins);
-        if (l <= 0 || ins.has_rip || ins.is_call || ins.is_jmp || ins.is_ret) return NULL;
-        copy_len += (size_t)l;
-    }
-    if (skip + copy_len < 12 || copy_len == 0 || copy_len > 28) return NULL;
-    return make_trampoline(yyfree_va + skip, copy_len);
-}
-#endif
-
 static int patch_jump(uintptr_t target_va, void *hook_fn) {
 #ifdef _WIN32
-    DWORD old_prot = 0;
-    if (!VirtualProtect((LPVOID)target_va, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
-        return -1;
-    }
+    uint8_t jump[12] = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};
+    memcpy(jump + 2, &hook_fn, 8);
+    return trik_patch((void *)target_va, jump, sizeof jump) ? 0 : -1;
 #else
     long page_sz = sysconf(_SC_PAGESIZE);
     uintptr_t page_start = target_va & ~(uintptr_t)(page_sz - 1);
@@ -3653,7 +3613,6 @@ static int patch_jump(uintptr_t target_va, void *hook_fn) {
         perror("[nt_fastcol] mprotect RWX failed");
         return -1;
     }
-#endif
 
     uint8_t *p = (uint8_t *)target_va;
     uint64_t dst = (uint64_t)(uintptr_t)hook_fn;
@@ -3664,10 +3623,6 @@ static int patch_jump(uintptr_t target_va, void *hook_fn) {
     p[10] = 0xff;
     p[11] = 0xe0;
 
-#ifdef _WIN32
-    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)target_va, 12);
-    VirtualProtect((LPVOID)target_va, 16, old_prot, &old_prot);
-#else
     __builtin___clear_cache((char *)p, (char *)(p + 12));
     mprotect((void *)page_start, len, PROT_READ | PROT_EXEC);
 #endif
@@ -3684,35 +3639,8 @@ static inline void write_u32_unaligned(uintptr_t addr, uint32_t v) {
     memcpy((void *)addr, &v, sizeof(v));
 }
 
+#ifndef _WIN32
 static int patch_insthash_size(void) {
-#ifdef _WIN32
-    if (!ADDR_INSTHASH_INIT_ALLOC_IMM || !ADDR_INSTHASH_INIT_MEM_IMM ||
-        !ADDR_G_INSTHASH_BUCKETS || !ADDR_G_INSTHASH_MASK) {
-        return 0;
-    }
-    /* Only resize BEFORE CRT static ctors allocate g_InstanceHash! */
-    if (*(void **)(uintptr_t)ADDR_G_INSTHASH_BUCKETS != NULL) return 0;
-    uint32_t cur_mask  = read_u32_unaligned(ADDR_G_INSTHASH_MASK);
-    uint32_t cur_alloc = read_u32_unaligned(ADDR_INSTHASH_INIT_ALLOC_IMM);
-    uint32_t cur_mem   = read_u32_unaligned(ADDR_INSTHASH_INIT_MEM_IMM);
-    if (cur_mask != 0x1ffu || cur_alloc != 0x2000u || cur_mem != 0x2000u) {
-        return 0;
-    }
-    uintptr_t lo = (ADDR_INSTHASH_INIT_ALLOC_IMM < ADDR_INSTHASH_INIT_MEM_IMM)
-                 ? ADDR_INSTHASH_INIT_ALLOC_IMM : ADDR_INSTHASH_INIT_MEM_IMM;
-    uintptr_t hi = (ADDR_INSTHASH_INIT_ALLOC_IMM > ADDR_INSTHASH_INIT_MEM_IMM)
-                 ? (ADDR_INSTHASH_INIT_ALLOC_IMM + 4) : (ADDR_INSTHASH_INIT_MEM_IMM + 4);
-    DWORD old_prot = 0;
-    if (!VirtualProtect((LPVOID)lo, (SIZE_T)(hi - lo), PAGE_EXECUTE_READWRITE, &old_prot)) {
-        return 0;
-    }
-    write_u32_unaligned(ADDR_G_INSTHASH_MASK,         0x0001ffffu);
-    write_u32_unaligned(ADDR_INSTHASH_INIT_ALLOC_IMM, 0x00200000u);
-    write_u32_unaligned(ADDR_INSTHASH_INIT_MEM_IMM,   0x00200000u);
-    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)lo, (SIZE_T)(hi - lo));
-    VirtualProtect((LPVOID)lo, (SIZE_T)(hi - lo), old_prot, &old_prot);
-    return 1;
-#else
     if (!ADDR_INSTHASH_INIT_MASK_IMM || !ADDR_INSTHASH_INIT_ALLOC_IMM || !ADDR_INSTHASH_INIT_MEM_IMM) {
         return 0;
     }
@@ -3741,19 +3669,15 @@ static int patch_insthash_size(void) {
     __builtin___clear_cache((char *)lo, (char *)hi);
     mprotect((void *)page_start, mlen, PROT_READ | PROT_EXEC);
     return 1;
-#endif
 }
+#endif
 
 static int patch_rtree_rebuild_threshold(void) {
 #ifdef _WIN32
     if (!ADDR_REBUILD_THRESH_IMM1) return 0;
     if (read_u32_unaligned(ADDR_REBUILD_THRESH_IMM1) != 0xfau) return 0;
-    DWORD old_prot = 0;
-    if (!VirtualProtect((LPVOID)ADDR_REBUILD_THRESH_IMM1, 4, PAGE_EXECUTE_READWRITE, &old_prot)) return 0;
-    write_u32_unaligned(ADDR_REBUILD_THRESH_IMM1, 0x7fffffffu);
-    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)ADDR_REBUILD_THRESH_IMM1, 4);
-    VirtualProtect((LPVOID)ADDR_REBUILD_THRESH_IMM1, 4, old_prot, &old_prot);
-    return 1;
+    uint32_t threshold = 0x7fffffffu;
+    return trik_patch((void *)ADDR_REBUILD_THRESH_IMM1, &threshold, sizeof threshold);
 #else
     if (!ADDR_REBUILD_THRESH_IMM1 || !ADDR_REBUILD_THRESH_IMM2) return 0;
     uint32_t v1 = read_u32_unaligned(ADDR_REBUILD_THRESH_IMM1);
@@ -3818,7 +3742,7 @@ static int is_nt_exe_name(void) {
     return env_is_1("NT_FASTCOL_FORCE");
 }
 
-static void nt_fastcol_init_common(void) {
+static int nt_fastcol_init_common(void) {
     int enable_c       = !env_is_1("NT_FASTCOL_NO_REMOVE_OPT");
     int enable_ab      = !env_is_1("NT_FASTCOL_NO_GRID_OPT");
     int enable_hash    = !env_is_1("NT_FASTCOL_NO_HASH_OPT");
@@ -3841,10 +3765,9 @@ static void nt_fastcol_init_common(void) {
         !ADDR_G_COLPAIR_PTR || !ADDR_G_CURRENT_STAMP) {
         enable_ab = 0;
     }
-    if (!ADDR_INSTHASH_INIT_ALLOC_IMM || !ADDR_INSTHASH_INIT_MEM_IMM ||
-        !ADDR_G_INSTHASH_BUCKETS || !ADDR_G_INSTHASH_MASK) {
-        enable_hash = 0;
-    }
+    /* The instance hash constructor ran before NTT started loading mods. */
+    enable_hash = 0;
+    if (!g_a.rebuild_all_rtrees) enable_ab = 0;
     if (!enable_c || !ADDR_INSTANCE_NUMBER || !ADDR_INSTANCE_DESTROY_IMPL || !ADDR_MARK_FOR_DELETION ||
         !ADDR_G_RUNROOM || !ADDR_G_OBJHASH_PTR || !ADDR_G_INSTHASH_BUCKETS || !ADDR_G_INSTHASH_MASK ||
         !ADDR_G_PENDING1_ARR || !ADDR_G_PENDING1_CNT || !ADDR_G_PENDING2_ARR || !ADDR_G_PENDING2_CNT ||
@@ -3944,9 +3867,9 @@ static void nt_fastcol_init_common(void) {
 #endif
     }
 
-    if (enable_hash) {
-        enable_hash = patch_insthash_size();
-    }
+#ifndef _WIN32
+    if (enable_hash) enable_hash = patch_insthash_size();
+#endif
 
     if (enable_instnum) {
 #ifdef _WIN32
@@ -3971,31 +3894,18 @@ static void nt_fastcol_init_common(void) {
     }
 
     if (enable_with) {
-#ifdef _WIN32
-        orig_yyfree        = (YYFreeFn)make_trampoline_yyfree(ADDR_YYFREE);
-        orig_with_iter_obj = (WithIterObjFn)make_trampoline_auto(ADDR_WITH_ITER_OBJ);
-        orig_with_iter_new = (WithIterNewFn)make_trampoline_auto(ADDR_WITH_ITER_NEW);
-        if (orig_yyfree && orig_with_iter_obj && orig_with_iter_new) {
-            patch_jump(ADDR_YYFREE,        (void *)hook_yyfree);
-            patch_jump(ADDR_WITH_ITER_OBJ, (void *)hook_with_iter_obj);
-            patch_jump(ADDR_WITH_ITER_NEW, (void *)hook_with_iter_new);
-            patch_jump(ADDR_WITH_ITER_DEL, (void *)hook_with_iter_del);
-        } else {
-            orig_yyfree = NULL;
-            enable_with = 0;
-        }
-#else
         orig_with_iter_obj = (WithIterObjFn)make_trampoline_auto(ADDR_WITH_ITER_OBJ);
         orig_with_iter_new = (WithIterNewFn)make_trampoline_auto(ADDR_WITH_ITER_NEW);
         if (orig_with_iter_obj && orig_with_iter_new) {
             patch_jump(ADDR_WITH_ITER_OBJ, (void *)hook_with_iter_obj);
             patch_jump(ADDR_WITH_ITER_NEW, (void *)hook_with_iter_new);
             patch_jump(ADDR_WITH_ITER_DEL, (void *)hook_with_iter_del);
+#ifndef _WIN32
             patch_jump(ADDR_YYFREE_1ARG,   (void *)hook_yyfree_1arg);
+#endif
         } else {
             enable_with = 0;
         }
-#endif
     }
 
     int sp_dist = 0, sp_pt = 0, sp_pos = 0, sp_ell = 0;
@@ -4102,27 +4012,14 @@ static void nt_fastcol_init_common(void) {
            sp_dist, sp_pt, sp_pos, sp_ell, has_precise, has_fast_bbox, ADDR_FIND_VAR_SLOT ? 1 : 0,
            !!original_bullet_hit, !!original_enemy_contact, !!movement.globals, !!step_dispatch.begin,
            !!alarm_dispatch.advance, !!bloom.advance[0], dense_enabled, g_verify_instnum);
+    return enable_ab;
 }
 
 #ifdef _WIN32
 #ifdef NT_MOUSE_TAPS
 #include "nt_mouse.h"
 #endif
-void nt_fastcol_win_init(void) {
-    if (!is_nt_exe_name()) return;
-    int want_dump = env_is_1("NT_FASTCOL_DUMP_ADDRS");
-    int want_log  = env_is_1("NT_FASTCOL_LOG") || want_dump || env_is_1("NT_FASTCOL_VERIFY");
-    if (want_log) g_log_fp = fopen("nt_fastcol.log", "w");
-    nt_resolve_addrs_win(&g_a);
-    if (want_dump) {
-        nt_dump_addrs_win(&g_a, stderr);
-        if (g_log_fp) nt_dump_addrs_win(&g_a, g_log_fp);
-    }
-    nt_fastcol_init_common();
-#ifdef NT_MOUSE_TAPS
-    nt_log(NT_LOG_TAG " MouseTaps=%d\n", install_mouse_taps());
-#endif
-}
+#include "trik_mode.h"
 #else
 __attribute__((constructor))
 static void nt_fastcol_init(void) {
