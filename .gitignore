@@ -1,0 +1,31 @@
+# Local game data, personal settings and profiler output
+/fakehome/
+/out/
+/out_*/
+/symbols.tsv
+/builtin_table.json
+*.log
+*.exe
+*.unx
+*.win
+__pycache__/
+*.pyc
+
+# Build products. Publish only the two packaged DLLs.
+*.so
+*.tmp
+*.zip
+*.dll
+!/downloads/standard/version.dll
+!/downloads/mouse-test/version.dll
+*.bundle
+
+# Local handoff notes, historical reports and development fixtures
+/AGENTS.md
+/DOCUMENTATION.md
+/HANDOFF.md
+/L30_PROFILE.md
+/REVIEW.md
+/review/
+/review_*.patch
+/review_*.csv
